@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.0.0
+
+- Breaking change to the default output of `list_work_packages`, so this is a
+  major bump: `^2` consumers must not pick it up silently. The tool failed on every call that used the default
+  fields against OpenProject 17.x with `HTTP 400 ... The requested select of parent is not
+  supported`: it mapped `parentId` to `select=elements/parent` and included it
+  in the default field list, so every default call sent a select token the
+  server refuses. `parentId` is now opt-in: the default fields are
+  `id, subject, status, type, assignee` (no `parentId`). Callers that relied
+  on `parentId` in the default output must pass it in `fields`; that call
+  drops `select=` so the parent id can be read from `_links.parent` in the
+  full response (verified live on 17.7.2: a `select=`-filtered collection
+  returns only the selected `_links`, so the parent cannot be selected).
+  `percentageDone`, `updatedAt` and `lockVersion` take the same full-response
+  path and are named in the `fields` description; a request naming any of the
+  four is capped at 50 elements per page.
+
 ## 2.1.1
 
 - On OpenProject 17.7.2, `list_relations` and `relation_upsert` failed with

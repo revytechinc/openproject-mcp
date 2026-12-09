@@ -115,10 +115,12 @@ test("list_work_packages returns pagination fields and accepts offset", async ()
     status: { id: 1, name: "New" },
     type: { id: 4, name: "Ops" },
     assignee: null,
-    parentId: 1600,
   });
-  assert.equal(result.elements[1].parentId, null);
+  // parentId is not a default field: OpenProject 17.x cannot select it, so the
+  // default list keeps select= and omits parentId.
+  assert.ok(!("parentId" in result.elements[1]), "parentId must not be a key in the default result");
   assert.match(param(calls[0], "select"), /elements\/subject/);
+  assert.doesNotMatch(param(calls[0], "select"), /elements\/parent/);
   assert.match(param(calls[0], "select"), /total/);
 });
 
@@ -456,4 +458,176 @@ test("query/admin/related handlers return undefined for tools they do not own", 
   assert.equal(await query("list_projects", {}, request), undefined);
   assert.equal(await admin("list_projects", {}, request), undefined);
   assert.equal(await related("list_projects", {}, request), undefined);
+});
+
+// assert here is node:assert/strict, so assert.equal is strict equality and
+// distinguishes null from undefined. param() returns null for an absent query
+// parameter (URLSearchParams semantics), which is what the select assertions
+// below expect.
+//
+// OpenProject 17.x refuses select=elements/parent with 400 ("The requested
+// select of parent is not supported"), so parentId cannot be selected. A
+// select=-filtered collection returns only the selected _links, so the parent
+// is only available in the full response: asking for it drops select= for that
+// call. Keeping it in the default field list would therefore drop select= for
+// every list call and turn each into a full-object transfer, so it is opt-in
+// (3.0.0, a breaking change to the default output).
+test("list_work_packages never selects elements/parent (OpenProject answers 400)", async () => {
+  // The fixture carries the parent only as a link, so the assertion below can
+  // only pass by reading _links.parent.
+  assert.ok(!("parentId" in workPackage()), "fixture has no top-level parentId");
+  const { request, calls } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+  ]);
+
+  const defaults = await query("list_work_packages", {}, request);
+  const select = param(calls[0], "select");
+  assert.ok(select, "the default field list still uses select=");
+  assert.doesNotMatch(select, /elements\/parent/);
+  assert.ok(!("parentId" in defaults.elements[0]), "parentId is not in the default fields");
+
+  const withParent = await query("list_work_packages", { fields: ["subject", "parentId"] }, request);
+  assert.strictEqual(param(calls[1], "select"), null, "asking for parentId drops select= so _links.parent is returned");
+  assert.strictEqual(withParent.total, 1, "the collection total still arrives without select=");
+  assert.strictEqual(withParent.elements[0].parentId, 1600);
+  assert.strictEqual(withParent.elements[0].subject, "MCP tools");
+  assert.deepEqual(
+    Object.keys(withParent.elements[0]).sort(),
+    ["id", "parentId", "subject"],
+    "the element is trimmed to the requested fields even when select= is dropped",
+  );
+});
+
+for (const field of ["parentId", "percentageDone", "updatedAt", "lockVersion"]) {
+  test(`requesting ${field} drops select= and returns exactly the requested fields`, async () => {
+    const { request, calls } = fakeApi([
+      { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+    ]);
+    const result = await query("list_work_packages", { fields: ["subject", field] }, request);
+    assert.strictEqual(param(calls[0], "select"), null, `${field} cannot be selected`);
+    assert.ok(field in result.elements[0], `${field} is present when requested`);
+    assert.deepEqual(Object.keys(result.elements[0]).sort(), ["id", "subject", field].sort());
+  });
+}
+
+for (const field of ["percentageDone", "updatedAt", "lockVersion"]) {
+  test(`requesting ${field} is null when OpenProject omits it`, async () => {
+    const sparse = workPackage();
+    delete sparse[field];
+    const { request } = fakeApi([
+      { method: "GET", path: "/api/v3/work_packages", reply: collection([sparse]) },
+    ]);
+    const result = await query("list_work_packages", { fields: ["id", field] }, request);
+    assert.strictEqual(result.elements[0][field], null, `${field} is null, not undefined`);
+    assert.ok(field in result.elements[0], `${field} key is present`);
+  });
+}
+
+test("selectable fields still send select=", async () => {
+  const { request, calls } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+  ]);
+  await query("list_work_packages", { fields: ["subject", "status"] }, request);
+  const select = param(calls[0], "select");
+  assert.ok(select, "a request with only selectable fields keeps select=");
+  assert.ok(select.includes("elements/subject"));
+  assert.ok(select.includes("elements/status"));
+});
+
+test("the select string is built only from LIST_FIELDS tokens", async () => {
+  const { request, calls } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+  ]);
+  await query("list_work_packages", { fields: ["id", "subject", "status"], pageSize: 5 }, request);
+  assert.equal(
+    param(calls[0], "select"),
+    "total,count,pageSize,offset,elements/id,elements/subject,elements/status",
+    "a poisoned token or an extra field changes this string",
+  );
+});
+
+test("full-payload requests are capped at 50 elements per page", async () => {
+  const { request, calls } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+  ]);
+  await query("list_work_packages", { fields: ["parentId"], pageSize: 500 }, request);
+  assert.equal(param(calls[0], "pageSize"), "50");
+  await query("list_work_packages", { pageSize: 500 }, request);
+  assert.equal(param(calls[1], "pageSize"), "500", "the default fields keep the 500 cap");
+});
+
+for (const empty of ["", [""], ","]) {
+  test(`fields ${JSON.stringify(empty)} is refused, not silently reduced to id`, async () => {
+    const { request, calls } = fakeApi([]);
+    await assert.rejects(
+      () => query("list_work_packages", { fields: empty }, request),
+      /must name at least one field/,
+    );
+    assert.equal(calls.length, 0);
+  });
+}
+
+test("fields accepts a trailing comma and refuses a comma inside an array entry", async () => {
+  const { request } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([workPackage()]) },
+  ]);
+  const result = await query("list_work_packages", { fields: "subject," }, request);
+  assert.deepEqual(Object.keys(result.elements[0]).sort(), ["id", "subject"]);
+  await assert.rejects(
+    () => query("list_work_packages", { fields: ["subject,parentId"] }, request),
+    /one field name per array entry/,
+  );
+});
+
+test("defensive: a parent link present but without an href maps to null", async () => {
+  const childless = workPackage();
+  childless._links.parent = { href: null };
+  const { request } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([childless]) },
+  ]);
+  const result = await query("list_work_packages", { fields: ["id", "parentId"] }, request);
+  assert.strictEqual(result.elements[0].parentId, null);
+  assert.ok("parentId" in result.elements[0], "the key is present when requested");
+});
+
+test("parentId requested for a work package with no parent link is null", async () => {
+  const childless = workPackage();
+  delete childless._links.parent;
+  const { request } = fakeApi([
+    { method: "GET", path: "/api/v3/work_packages", reply: collection([childless]) },
+  ]);
+  const result = await query("list_work_packages", { fields: ["id", "parentId"] }, request);
+  assert.strictEqual(result.elements[0].parentId, null);
+});
+
+test("fields description states the default, the value contracts and the cost", () => {
+  const tool = WP_QUERY_TOOLS.find((t) => t.name === "list_work_packages");
+  const fields = tool.inputSchema.properties.fields;
+  assert.match(fields.description, /replaces the default set \(id, subject, status, type, assignee\)/);
+  assert.match(fields.description, /numeric id of the parent work package/);
+  assert.match(fields.description, /null when it has no parent/);
+  assert.match(fields.description, /absent when you did not request it/);
+  assert.match(fields.description, /percentageDone is an integer percentage \(0-100\)/);
+  assert.match(fields.description, /updatedAt is an ISO 8601 timestamp/);
+  assert.match(fields.description, /lockVersion is an integer version counter/);
+  const cost = fields.description.match(/Requesting [^.]*\./)?.[0] ?? "";
+  for (const field of ["parentId", "percentageDone", "updatedAt", "lockVersion"]) {
+    assert.ok(cost.includes(field), "the cost sentence names " + field);
+  }
+  assert.deepEqual(fields.items.enum.slice().sort(), [
+    "assignee",
+    "dueDate",
+    "id",
+    "lockVersion",
+    "parentId",
+    "percentageDone",
+    "priority",
+    "project",
+    "startDate",
+    "status",
+    "subject",
+    "type",
+    "updatedAt",
+    "version",
+  ]);
 });
