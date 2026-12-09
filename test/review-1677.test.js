@@ -829,19 +829,21 @@ test("string-declared id-or-name arguments still accept numbers at runtime", asy
 
 // ---- item 11: version and changelog --------------------------------------------
 
-test("version is 2.1.1 in package.json and the server, and CHANGELOG.md lists the 2.0.0 breaking changes, the 2.1.0 move, and the 2.1.1 relations path", async () => {
+test("version is 3.0.0 in package.json and the server, and CHANGELOG.md lists the 2.0.0 breaking changes, the 2.1.0 move, the 2.1.1 relations path and the 3.0.0 list select fix", async () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.version, "2.1.1");
+  assert.equal(pkg.version, "3.0.0");
   const { client, server } = await connected(fakeFetch());
   try {
-    assert.equal(client.getServerVersion().version, "2.1.1");
+    assert.equal(client.getServerVersion().version, "3.0.0");
   } finally {
     await server.close();
   }
   const changelogUrl = new URL("../CHANGELOG.md", import.meta.url);
   assert.ok(existsSync(changelogUrl), "CHANGELOG.md exists");
   const changelog = readFileSync(changelogUrl, "utf8");
+  assert.equal(changelog.match(/^## (\S+)/m)?.[1], pkg.version, "the top changelog heading matches package.json");
   assert.match(changelog, /^## 2\.0\.0/m);
+  assert.match(changelog, /^## 3\.0\.0[\s\S]*elements\/parent[\s\S]*## 2\.1\.1/m);
   assert.match(changelog, /^## 2\.1\.1[\s\S]*involved[\s\S]*## 2\.1\.0[\s\S]*projectId[\s\S]*## 2\.0\.0/m);
   const readmeUrl = new URL("../README.md", import.meta.url);
   const readme = readFileSync(readmeUrl, "utf8");

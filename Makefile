@@ -10,6 +10,7 @@ YES = 0
 ASSUME_YES = 0
 JSON = 0
 REPO_PURPOSE = service
+CONFIGURE = none
 
 help:
 	@printf '%s\n' \
@@ -19,7 +20,6 @@ help:
 		"  make help          this message (default)" \
 		"  make preflight     report missing tools (JSON=1 for --json)" \
 		"  make install-deps  install npm packages (YES=1 to run npm install)" \
-		"  make configure     nothing to configure in this repository" \
 		"  make build         install npm packages if needed (npm install)" \
 		"  make test          run node --test test/*.test.js" \
 		"  make install       npm install -g . (requires YES=1)" \
@@ -27,7 +27,7 @@ help:
 		"Switches: YES=1 or ASSUME_YES=1; JSON=1" \
 		"Node.js >= 18 is required. Run make from the root of this checkout."
 
-.PHONY: help purpose preflight deps install-deps configure build test install node-version
+.PHONY: help purpose preflight deps install-deps build test install node-version
 
 purpose:
 	@printf '%s\n' "$(REPO_PURPOSE)"
@@ -75,8 +75,6 @@ deps install-deps: node-version
 		fi; \
 	fi
 
-configure:
-	@printf '%s\n' "nothing to configure"
 
 build: node-version
 	@if [ ! -d node_modules ]; then npm install; else printf '%s\n' "build: nothing to compile; node_modules is present"; fi
